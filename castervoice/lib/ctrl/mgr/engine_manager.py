@@ -1,3 +1,5 @@
+import threading
+
 from dragonfly import get_current_engine
 from castervoice.lib import printer
 
@@ -34,6 +36,35 @@ class EngineModesManager(object):
         # Sets 1st index key ("normal" or "command") depending on engine type as default mode
         self.engine_state = self.previous_engine_state = next(
             iter(self.engine_modes.keys()))
+        self._mic_listeners = []
+        self._mic_listeners_lock = threading.Lock()
+
+    def add_mic_listener(self, listener):
+        """
+        Registers a callable listener(mode: str) invoked after valid microphone mode updates.
+        """
+        if not callable(listener):
+            raise TypeError("Mic listener must be callable")
+        with self._mic_listeners_lock:
+            if listener not in self._mic_listeners:
+                self._mic_listeners.append(listener)
+
+    def remove_mic_listener(self, listener):
+        """
+        Unregisters a previously registered mic mode listener.
+        """
+        with self._mic_listeners_lock:
+            if listener in self._mic_listeners:
+                self._mic_listeners.remove(listener)
+
+    def _notify_mic_listeners(self, mode):
+        with self._mic_listeners_lock:
+            listeners = list(self._mic_listeners)
+        for listener in listeners:
+            try:
+                listener(mode)
+            except Exception as ex:
+                printer.out("Caster: mic listener error: {}".format(ex))
 
     def set_mic_mode(self, mode):
         """
@@ -52,6 +83,7 @@ class EngineModesManager(object):
                     printer.out("Caster: natlink is not available on this system")
             # Overrides DNS/DPI is built in sleep grammar
             self._exclusive_manager.set_mode(mode, modetype="mic_mode")
+            self._notify_mic_listeners(mode)
         else:
             printer.out(
                 "Caster: '{}' is not valid. set_mic_state modes are: 'off' - DPI Only, 'on', 'sleeping'"
@@ -132,6 +164,8 @@ class EngineModesManager(object):
         natlink_mic = natlink.getMicState()
         if caster_mic is None:
             self.mic_state = natlink_mic
+            if natlink_mic in self.mic_modes:
+                self._notify_mic_listeners(natlink_mic)
         else:
             if natlink_mic != caster_mic:
                 self.set_mic_mode(natlink_mic)
